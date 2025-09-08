@@ -1,0 +1,718 @@
+=== SOLUTION ARCHITECTURE BLUEPRINT ===
+
+Device Models and Roles:
+- Core Switch: Huawei CloudEngine S12700-8 - Primary Core/Distribution Switch
+- Core Switch: Huawei CloudEngine S12700-8 - Secondary Core/Distribution Switch (HA/Redundancy)
+- Distribution Switch: Huawei S5720-52X-LI-AC - Distribution Layer and Aggregation
+- Access Switch: Huawei S5735-S24T4X-A - Access Edge for User VLANs
+- Security Gateway: Huawei USG6650 - Branch Firewall/Security & Segmentation
+
+Network Topology Description:
+- Highly-available core layer with dual CloudEngine S12700-8 switches, configured as stack, providing gateway redundancy and inter-VLAN routing.
+- Distribution layer aggregates uplinks from access layer, extends routed VLANs, and manages P2P trunks to cores.
+- Access layer provides user/staff, VoIP, and guest VLANs, with port-security and NAC.
+- Security Gateway (Firewall) connected to both cores, controls ingress/egress, DMZ, and logs all security-relevant activity.
+- All P2P links use /30 subnets from 10.10.255.0/24 range.
+- OSPF for dynamic core/distribution routing with area 0 for core and backbone, area 10 for access.
+- Dual management paths (in-band VLAN 10; out-of-band via dedicated mgmt port).
+- NAC, AAA/SSH, RBAC, syslog, SNMPv3, NetStream, and security event logging integrated for compliance.
+- Redundant links and LACP/trunks where topologically required.
+
+---
+
+=== DEVICE 1: CHI-CORE1 (CloudEngine S12700-8) ===
+! ===== SECTION: Basic Configuration =====
+sysname CHI-CORE1
+info-center timestamp log
+info-center timestamp debugging
+info-center synchronous
+clock timezone CST add 08:00:00
+ntp-service enable
+ntp-service authentication enable
+ntp-service unicast-server 192.0.2.12 authentication-keyid 1
+ntp-service authentication-key 1 cipher Huawei@NTP2024
+user-interface vty 0 4
+ authentication-mode aaa
+ protocol inbound ssh
+ idle-timeout 10
+user-interface console 0
+ authentication-mode aaa
+#
+aaa
+ local-user admin password irreversible-cipher $c$3$kHgmywZZt3bL3c3uDfHnJaRQ
+ local-user admin privilege level 15
+ local-user admin service-type ssh
+ authentication-scheme default
+ authorization-scheme default
+ accounting-scheme default
+#
+stelnet server enable
+ssh user admin authentication-type password
+ssh authentication-type default password
+#
+ip domain vrp.local
+ip domain server 8.8.8.8
+ip domain server 8.8.4.4
+
+#
+! ===== END SECTION =====
+
+! ===== SECTION: VLAN and Interface Core Fabrication =====
+#
+vlan batch 10 20 30 40 101 102 103 104 999
+#
+vlan 10
+ description Management
+#
+vlan 20
+ description Users
+#
+vlan 30
+ description Voice
+#
+vlan 40
+ description Guest
+#
+vlan 101
+ description Core-Distribution1
+#
+vlan 102
+ description Core-Distribution2
+#
+vlan 103
+ description DMZ
+#
+vlan 104
+ description Firewall-Uplink
+#
+vlan 999
+ description Blackhole
+#
+interface Vlanif10
+ description Management SVI
+ ip address 10.10.10.1 255.255.255.0
+ arp anti-attack enable
+#
+interface Vlanif20
+ description User SVI
+ ip address 10.10.20.1 255.255.255.0
+#
+interface Vlanif30
+ description Voice SVI
+ ip address 10.10.30.1 255.255.255.0
+#
+interface Vlanif40
+ description Guest SVI
+ ip address 10.10.40.1 255.255.255.0
+#
+interface Vlanif103
+ description DMZ SVI
+ ip address 10.10.103.1 255.255.255.0
+#
+interface Vlanif104
+ description Firewall uplink SVI
+ ip address 10.10.104.2 255.255.255.0
+#
+! ===== END SECTION =====
+
+! ===== SECTION: P2P Core, Distribution, and Firewall =====
+#
+interface GigabitEthernet1/0/1
+ description P2P to CHI-CORE2 Gi1/0/1
+ ip address 10.10.255.1 255.255.255.252
+#
+interface GigabitEthernet1/0/2
+ description P2P to DIST-SW Gi1/0/1
+ ip address 10.10.255.5 255.255.255.252
+#
+interface GigabitEthernet1/0/3
+ description Uplink to FIREWALL Gi0/0/1 USG6650
+ ip address 10.10.255.9 255.255.255.252
+#
+interface LoopBack0
+ description OSPF router ID
+ ip address 10.10.254.1 255.255.255.255
+! ===== END SECTION =====
+
+! ===== SECTION: Interface Trunking and LACP =====
+#
+interface GigabitEthernet1/0/10
+ description Downlink to DIST-SW Trunk LACP
+ eth-trunk 10
+#
+interface Eth-Trunk10
+ description Trunk to DIST-SW (LACP)
+ mode lacp-static
+ trunkport GigabitEthernet1/0/10
+ port link-type trunk
+ port trunk allow-pass vlan 10 20 30 40 103 104
+#
+! ===== END SECTION =====
+
+! ===== SECTION: OSPF Routing =====
+#
+ospf 1 router-id 10.10.254.1
+ area 0.0.0.0
+  network 10.10.255.0 0.0.0.255
+  network 10.10.20.0 0.0.0.255
+  network 10.10.10.0 0.0.0.255
+  network 10.10.30.0 0.0.0.255
+  network 10.10.40.0 0.0.0.255
+  network 10.10.104.0 0.0.0.255
+ area 0.0.0.10
+  network 10.10.103.0 0.0.0.255
+#
+! ===== END SECTION =====
+
+! ===== SECTION: Security & Management =====
+#
+acl number 3000
+ rule deny source 10.10.40.0 0.0.0.255 destination 10.10.20.0 0.0.0.255
+ rule deny source 10.10.40.0 0.0.0.255 destination 10.10.10.0 0.0.0.255
+ rule deny source 10.10.40.0 0.0.0.255 destination 10.10.30.0 0.0.0.255
+ rule permit
+#
+acl number 3100
+ rule deny source 10.10.30.0 0.0.0.255 destination 10.10.20.0 0.0.0.255
+ rule permit
+#
+traffic-policy Security-Policy
+ classifier ip-acl-3000 behavior deny_guest
+ classifier ip-acl-3100 behavior deny_voice
+#
+snmp-agent
+snmp-agent sys-info contact "itops@chicago.example.com"
+snmp-agent sys-info location "CHI-Core1, Chicago Branch DC"
+snmp-agent community read cipher $c$3$r25MNx6uAbeZB1cEr
+snmp-agent community write cipher $c$3$bzt5wNk123vHkgqp
+snmp-agent sys-info version v3
+snmp-agent authentication user snmpv3_admin group v3group auth md5 Huawei@2024 priv aes128 Huawei@ENC2024
+snmp-agent target-host trap address udp-domain 192.0.2.200 params security snmpv3_admin v3
+#
+aaa
+ authorize-user-policy name RBAC_ADMIN
+  service-type ssh telnet console
+  user-group admin
+  permit acl 2000
+#
+rsa local-key-pair create
+#
+radius-server template radius1
+ radius-server shared-key cipher Huawei@RADIUS2024
+ radius-server authentication 192.0.2.13 1812
+#
+syslog
+logging enable
+info-center loghost 192.0.2.15 port 514 facility local3
+#
+netstream global enable
+netstream sampler fix-packets 100
+netstream export ip-address 192.0.2.16 port 2055 version 9
+!
+save
+
+! ===== END SECTION =====
+
+---
+
+=== DEVICE 2: CHI-CORE2 (CloudEngine S12700-8) ===
+! ===== SECTION: Basic Configuration =====
+sysname CHI-CORE2
+info-center timestamp log
+info-center synchronous
+clock timezone CST add 08:00:00
+ntp-service enable
+ntp-service unicast-server 192.0.2.12 authentication-keyid 1
+ntp-service authentication enable
+ntp-service authentication-key 1 cipher Huawei@NTP2024
+user-interface vty 0 4
+ authentication-mode aaa
+ protocol inbound ssh
+ idle-timeout 10
+user-interface console 0
+ authentication-mode aaa
+#
+aaa
+ local-user admin password irreversible-cipher $c$3$RW83jslD92lxkcN2FT
+ local-user admin privilege level 15
+ local-user admin service-type ssh
+ authentication-scheme default
+#
+stelnet server enable
+ssh user admin authentication-type password
+ssh authentication-type default password
+#
+ip domain vrp.local
+#
+! ===== END SECTION =====
+
+! ===== SECTION: VLAN and Interface Core Fabrication =====
+vlan batch 10 20 30 40 101 102 103 104 999
+interface Vlanif10
+ description Management SVI
+ ip address 10.10.10.2 255.255.255.0
+ arp anti-attack enable
+#
+interface Vlanif20
+ ip address 10.10.20.2 255.255.255.0
+#
+interface Vlanif30
+ ip address 10.10.30.2 255.255.255.0
+#
+interface Vlanif40
+ ip address 10.10.40.2 255.255.255.0
+#
+interface Vlanif103
+ ip address 10.10.103.2 255.255.255.0
+#
+interface Vlanif104
+ ip address 10.10.104.3 255.255.255.0
+#
+interface LoopBack0
+ ip address 10.10.254.2 255.255.255.255
+! ===== END SECTION =====
+
+! ===== SECTION: P2P Core, Distribution, and Firewall =====
+interface GigabitEthernet1/0/1
+ description P2P to CHI-CORE1 Gi1/0/1
+ ip address 10.10.255.2 255.255.255.252
+#
+interface GigabitEthernet1/0/2
+ description P2P to DIST-SW Gi1/0/2
+ ip address 10.10.255.6 255.255.255.252
+#
+interface GigabitEthernet1/0/3
+ description Uplink to FIREWALL Gi0/0/2 USG6650
+ ip address 10.10.255.10 255.255.255.252
+#
+interface Eth-Trunk10
+ description Trunk to DIST-SW (LACP)
+ mode lacp-static
+ trunkport GigabitEthernet1/0/10
+ port link-type trunk
+ port trunk allow-pass vlan 10 20 30 40 103 104
+#
+! ===== END SECTION =====
+
+! ===== SECTION: OSPF Routing =====
+ospf 1 router-id 10.10.254.2
+ area 0.0.0.0
+  network 10.10.255.0 0.0.0.255
+  network 10.10.10.0 0.0.0.255
+  network 10.10.20.0 0.0.0.255
+  network 10.10.30.0 0.0.0.255
+  network 10.10.40.0 0.0.0.255
+  network 10.10.104.0 0.0.0.255
+ area 0.0.0.10
+  network 10.10.103.0 0.0.0.255
+#
+! ===== END SECTION =====
+
+! ===== SECTION: Security & Management =====
+acl number 3000
+ rule deny source 10.10.40.0 0.0.0.255 destination 10.10.20.0 0.0.0.255
+ rule deny source 10.10.40.0 0.0.0.255 destination 10.10.10.0 0.0.0.255
+ rule deny source 10.10.40.0 0.0.0.255 destination 10.10.30.0 0.0.0.255
+ rule permit
+#
+acl number 3100
+ rule deny source 10.10.30.0 0.0.0.255 destination 10.10.20.0 0.0.0.255
+ rule permit
+#
+traffic-policy Security-Policy
+ classifier ip-acl-3000 behavior deny_guest
+ classifier ip-acl-3100 behavior deny_voice
+#
+snmp-agent
+snmp-agent sys-info contact "itops@chicago.example.com"
+snmp-agent sys-info location "CHI-Core2, Chicago Branch DC"
+snmp-agent community read cipher $c$1$CJx1MEhGzR0==
+snmp-agent community write cipher $c$1$Kye2MlpLg3g==
+snmp-agent sys-info version v3
+snmp-agent authentication user snmpv3_admin group v3group auth md5 Huawei@2024 priv aes128 Huawei@ENC2024
+snmp-agent target-host trap address udp-domain 192.0.2.200 params security snmpv3_admin v3
+#
+aaa
+ authorize-user-policy name RBAC_ADMIN
+  service-type ssh telnet console
+  user-group admin
+  permit acl 2000
+#
+radius-server template radius1
+ radius-server shared-key cipher Huawei@RADIUS2024
+ radius-server authentication 192.0.2.13 1812
+#
+syslog
+logging enable
+info-center loghost 192.0.2.15 port 514 facility local4
+#
+netstream global enable
+netstream sampler fix-packets 100
+netstream export ip-address 192.0.2.16 port 2055 version 9
+!
+save
+
+! ===== END SECTION =====
+
+---
+
+=== DEVICE 3: DIST-SW (S5720-52X-LI-AC) ===
+! ===== SECTION: Basic Configuration =====
+sysname DIST-SW
+info-center timestamp log
+info-center synchronous
+clock timezone CST add 08:00:00
+ntp-service enable
+ntp-service unicast-server 192.0.2.12
+user-interface vty 0 4
+ authentication-mode aaa
+ protocol inbound ssh
+ idle-timeout 10
+user-interface console 0
+ authentication-mode aaa
+stelnet server enable
+ip domain vrp.local
+aaa
+ local-user admin password irreversible-cipher $c$1$sd3v8MbcN4o==
+ local-user admin service-type ssh
+ local-user admin privilege level 15
+#
+! ===== END SECTION =====
+
+! ===== SECTION: VLAN & Trunking =====
+vlan batch 10 20 30 40 101 102 103 104 999
+#
+interface Vlanif10
+ description DIST Management
+ ip address 10.10.10.3 255.255.255.0
+#
+interface Vlanif20
+ ip address 10.10.20.3 255.255.255.0
+#
+interface Vlanif30
+ ip address 10.10.30.3 255.255.255.0
+#
+interface Vlanif40
+ ip address 10.10.40.3 255.255.255.0
+#
+interface Vlanif103
+ ip address 10.10.103.3 255.255.255.0
+#
+interface Vlanif104
+ ip address 10.10.104.4 255.255.255.0
+#
+vlan 88
+ description ISOLATION
+#
+! ===== END SECTION =====
+
+! ===== SECTION: Interface Configuration =====
+interface GigabitEthernet1/0/1
+ description P2P to CHI-CORE1 Gi1/0/2
+ ip address 10.10.255.6 255.255.255.252
+#
+interface GigabitEthernet1/0/2
+ description P2P to CHI-CORE2 Gi1/0/2
+ ip address 10.10.255.5 255.255.255.252
+#
+interface Eth-Trunk10
+ description Uplink to CORE LACP
+ mode lacp-static
+ trunkport GigabitEthernet1/0/1
+ trunkport GigabitEthernet1/0/2
+ port link-type trunk
+ port trunk allow-pass vlan 10 20 30 40 103 104
+#
+interface GigabitEthernet1/0/48
+ description Downlink to ACCESS-SW trunk
+ port link-type trunk
+ port trunk allow-pass vlan 10 20 30 40 103 104
+#
+interface GigabitEthernet1/0/49 to GigabitEthernet1/0/52
+ description Downlink to ACCESS-SW stacking/trunk group
+ port link-type trunk
+ port trunk allow-pass vlan 10 20 30 40 103 104
+#
+! ===== END SECTION =====
+
+! ===== SECTION: Layer 3 Routing =====
+ospf 1 router-id 10.10.254.11
+ area 0.0.0.0
+  network 10.10.255.0 0.0.0.255
+  network 10.10.10.0 0.0.0.255
+  network 10.10.20.0 0.0.0.255
+ area 0.0.0.10
+  network 10.10.103.0 0.0.0.255
+#
+ip route-static 0.0.0.0 0.0.0.0 10.10.255.1
+ip route-static 0.0.0.0 0.0.0.0 10.10.255.2
+! ===== END SECTION =====
+
+! ===== SECTION: Security & Management =====
+acl number 4000
+ rule deny source 10.10.40.0 0.0.0.255 destination 10.10.10.0 0.0.0.255
+ rule permit
+#
+mac-address flapping detection enable
+mac-address anti-attack enable
+#
+snmp-agent
+snmp-agent community read cipher $c$1$bdedyx0OnlQ==
+snmp-agent community write cipher $c$1$0KN7D2eowd0==
+syslog
+logging enable
+info-center loghost 192.0.2.15 port 514 facility local4
+save
+
+! ===== END SECTION =====
+
+---
+
+=== DEVICE 4: ACCESS-SW (S5735-S24T4X-A) ===
+! ===== SECTION: Basic Configuration =====
+sysname ACCESS-SW
+info-center timestamp log
+info-center synchronous
+clock timezone CST add 08:00:00
+ntp-service enable
+ntp-service unicast-server 192.0.2.12
+user-interface vty 0 4
+ authentication-mode aaa
+ protocol inbound ssh
+ idle-timeout 5
+user-interface console 0
+ authentication-mode aaa
+stelnet server enable
+ip domain vrp.local
+aaa
+ local-user admin password irreversible-cipher $c$1$nqF1O19dfvQ==
+ local-user admin privilege level 15
+#
+! ===== END SECTION =====
+
+! ===== SECTION: VLAN Assignment =====
+vlan batch 10 20 30 40 103 104 999
+interface Vlanif10
+ description ACCESS-SW Management
+ ip address 10.10.10.10 255.255.255.0
+#
+interface Vlanif20
+ ip address 10.10.20.10 255.255.255.0
+#
+interface Vlanif30
+ ip address 10.10.30.10 255.255.255.0
+#
+interface Vlanif40
+ ip address 10.10.40.10 255.255.255.0
+#
+interface Vlanif103
+ ip address 10.10.103.10 255.255.255.0
+#
+interface GigabitEthernet0/0/1 to GigabitEthernet0/0/10
+ description USER VLAN
+ port link-type access
+ port default vlan 20
+#
+interface GigabitEthernet0/0/11 to GigabitEthernet0/0/15
+ description VOICE VLAN
+ port link-type access
+ port default vlan 30
+ voice-vlan enable
+#
+interface GigabitEthernet0/0/16 to GigabitEthernet0/0/20
+ description GUEST VLAN
+ port link-type access
+ port default vlan 40
+#
+interface GigabitEthernet0/0/21 to GigabitEthernet0/0/24
+ description MANAGEMENT VLAN
+ port link-type access
+ port default vlan 10
+#
+interface GigabitEthernet0/0/25 to GigabitEthernet0/0/28
+ description DMZ VLAN
+ port link-type access
+ port default vlan 103
+#
+interface GigabitEthernet1/0/48
+ description Uplink to DIST-SW Trunk
+ port link-type trunk
+ port trunk allow-pass vlan 10 20 30 40 103 104
+#
+! ===== END SECTION =====
+
+! ===== SECTION: Port Security & 802.1X NAC =====
+mac-learning enable
+mac-address anti-attack enable
+mac-address flapping detection enable
+port-security enable
+port-security max-mac-num 2
+port-security aging-time 5
+#
+authentication enable
+authentication global
+authentication default auth-type domain
+authentication default domain default
+#
+dot1x authentication-method eap
+dot1x user-priority 1
+dot1x port-based enable
+#
+! ===== END SECTION =====
+
+! ===== SECTION: Security & Management =====
+acl number 5000
+ rule deny source 10.10.40.0 0.0.0.255 destination 10.10.10.0 0.0.0.255
+ rule deny source 10.10.40.0 0.0.0.255 destination 10.10.20.0 0.0.0.255
+ rule permit
+#
+snmp-agent
+snmp-agent community read cipher $c$1$uWkl5Q==
+snmp-agent community write cipher $c$1$dkj2KD78r8==
+
+syslog
+logging enable
+info-center loghost 192.0.2.15 port 514 facility local4
+save
+
+! ===== END SECTION =====
+
+---
+
+=== DEVICE 5: CHI-FIREWALL (USG6650) ===
+! ===== SECTION: Basic Configuration =====
+sysname CHI-FIREWALL
+clock timezone CST add 08:00:00
+ntp-service enable
+ntp-service unicast-server 192.0.2.12
+stelnet server enable
+#
+user-interface vty 0 4
+ authentication-mode aaa
+ protocol inbound ssh
+ idle-timeout 10
+user-interface console 0
+ authentication-mode aaa
+#
+aaa
+ local-user admin password irreversible-cipher $c$1$gzx03kbdLpQ==
+ local-user admin privilege level 15
+#
+! ===== END SECTION =====
+
+! ===== SECTION: Interface and Network Layout =====
+vlan batch 104 103 1111 2222
+#
+interface GigabitEthernet0/0/1
+ description Uplink to CHI-CORE1 Gi1/0/3
+ ip address 10.10.255.10 255.255.255.252
+#
+interface GigabitEthernet0/0/2
+ description Uplink to CHI-CORE2 Gi1/0/3
+ ip address 10.10.255.9 255.255.255.252
+#
+interface GigabitEthernet0/0/3
+ description Branch Internet (ISP)
+ ip address 203.0.113.10 255.255.255.252
+#
+interface Vlanif103
+ description DMZ outbound
+ ip address 10.10.103.254 255.255.255.0
+#
+!
+! ===== END SECTION =====
+
+! ===== SECTION: Security Zones, NAT, and Policies =====
+security-zone name trust
+ add interface GigabitEthernet0/0/1
+ add interface GigabitEthernet0/0/2
+#
+security-zone name untrust
+ add interface GigabitEthernet0/0/3
+#
+security-zone name dmz
+ add interface Vlanif103
+#
+nat address-group 1 203.0.113.14 203.0.113.18
+nat policy inter-zone trust untrust
+ nat-policy 1
+  source-zone trust
+  destination-zone untrust
+  source-address 10.10.20.0 24
+  action source-nat address-group 1
+#
+nat policy inter-zone dmz untrust
+ nat-policy 10
+  source-zone dmz
+  destination-zone untrust
+  source-address 10.10.103.0 24
+  action source-nat address-group 1
+#
+firewall interzone trust untrust
+ policy 1 permit ip
+firewall interzone trust dmz
+ policy 1 permit ip
+firewall interzone dmz untrust
+ policy 1 permit ip
+firewall interzone dmz trust
+ policy 1 permit tcp destination-port eq 80 443
+ policy 10 deny ip
+!
+! ===== END SECTION =====
+
+! ===== SECTION: Threat Protection, Monitoring, and Logging =====
+ips enable
+ips policy name "BRANCH_BASE"
+ apply mode monitor interface all
+ips rule-group "Defense" enable
+#
+attack-defense
+ enable
+#
+logbuffer enable
+loghost 192.0.2.15 facility local5
+#
+user-interface vty 0 4
+ protocol inbound ssh
+ user privilege level 15
+#
+snmp-agent
+snmp-agent target-host trap address udp-domain 192.0.2.200 params security snmpv3_admin v3
+snmp-agent sys-info version v3
+#
+radius-server template radius1
+ radius-server shared-key cipher Huawei@RADIUS2024
+ radius-server authentication 192.0.2.13 1812
+save
+
+! ===== END SECTION =====
+
+---
+
+=== DEPLOYMENT RECOMMENDATIONS ===
+
+Installation Sequence:
+1. Deploy CHI-CORE1 and CHI-CORE2 with P2P interconnect, initial SVIs, routing, security baselines.
+2. Bring up DIST-SW and establish trunk/OSPF with Cores.
+3. Attach ACCESS-SW, implement VLAN/port policy, authenticate with AAA/SSH/NAC.
+4. Install CHI-FIREWALL, configure uplinks, security zones, NAT, and policies.
+5. Connect distribution trunk and access trunks.
+6. Bring up all monitoring, logging, SNMP and NetStream targets.
+
+Verification Procedures:
+- Ping test across all VLAN SVIs
+- OSPF adjacency on all P2P links: display ospf peer
+- Verify LACP trunks: display eth-trunk
+- Confirm SNMP poll/trap to SIEM/loghost
+- Confirm security policy blocks (access policy, port security): e.g. test guest>user access (should be denied)
+- Check role-based login, AAA authentication, and 2FA where applicable.
+- Confirm NAC/802.1X status.
+- Test NAT and DMZ reachability from Internet/branch.
+
+=== DEPLOYMENT SUCCESS CRITERIA ===
+
+✓ CONNECTIVITY: End-to-end L3 or L2 host reachability within allowed policy (example: user can ping core, cannot reach guest network)
+✓ ROUTING: OSPF neighbor relationship is established among all OSPF interfaces with complete LSDB convergence
+✓ SECURITY: All access control, authentication, threat detection, and network segmentations are functioning to policy
+✓ MANAGEMENT: Verified SNMP, NetStream, syslog, command logging, and secured management access for all infrastructure
+✓ REDUNDANCY: Verified LACP, dual-core, and P2P automatic failover (redundant core switch or trunk link tested and documented)
